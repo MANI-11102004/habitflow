@@ -1,0 +1,78 @@
+
+name: HabitFlow CI/CD
+
+on:
+  push:
+    branches: [devops-webhook]
+  workflow_dispatch:
+
+env:
+  APP_PORT: '80'
+  DOCKERHUB_USER: 'manishankardocker'
+  IMAGE: 'manishankardocker/habitflow:${{ github.run_number }}'
+  EC2_HOST: '54.252.135.106'
+
+jobs:
+  build-test-push:
+    runs-on: ubuntu-latest
+
+    steps:
+      # Download the HabitFlow source code
+      - name: Get the code
+        uses: actions/checkout@v7
+
+      # Build the Docker image using the Supabase secret
+      - name: Build the image
+        env:
+          SUPABASE_ENV: ${{ secrets.SUPABASE_ENV }}
+        run: |
+          printf '%s' "$SUPABASE_ENV" > .env.production
+          trap 'rm -f .env.production' EXIT
+          DOCKER_BUILDKIT=1 docker build \
+            --secret id=supabase_env,src=.env.production \
+            -t "$IMAGE" .
+
+      # Run the image and check whether the home page responds
+      - name: Test the image
+        run: |
+          docker run -d --name habitflow-test -p 8000:"$APP_PORT" "$IMAGE"
+
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if curl -sf http://localhost:8000 > /dev/null; then
+              docker rm -f habitflow-test
+              exit 0
+            fi
+            sleep 3
+          done
+
+          docker logs habitflow-test
+          docker rm -f habitflow-test || true
+          exit 1
+
+      # Log in to Docker Hub and upload the image
+      - name: Push to Docker Hub
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USER" --password-stdin
+          docker push "$IMAGE"
+
+  deploy:
+    needs: build-test-push
+    runs-on: ubuntu-latest
+
+    steps:
+      # Connect to EC2 and deploy the tested image
+      - name: Deploy to EC2
+        env:
+          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          printf '%s\n' "$SSH_KEY" > key
+          chmod 600 key
+          trap 'rm -f key' EXIT
+
+          SSH="ssh -i key -o StrictHostKeyChecking=no ubuntu@$EC2_HOST"
+
+          $SSH "sudo docker pull $IMAGE"
+          $SSH "sudo docker rm -f habitflow-gha || true"
+          $SSH "sudo docker run -d --name habitflow-gha -p 8099:$APP_PORT $IMAGE"
