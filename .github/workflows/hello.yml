@@ -1,0 +1,16 @@
+name: Hello
+on: push
+jobs:
+  hello:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v7
+      - name: Say hello
+        run: echo "Hello from GitHub Actions"
+      - name: Show my files
+        run: ls -la
+      - name: Show the machine
+        run: |
+          whoami
+          docker --version
